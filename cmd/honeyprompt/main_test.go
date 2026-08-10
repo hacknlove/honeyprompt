@@ -42,7 +42,7 @@ func TestRunHelpExitsZeroWithoutAPIKey(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"--help"}, strings.NewReader(""), &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "Usage: honeyprompt") || stderr.Len() != 0 {
+	if code != 0 || !strings.Contains(stdout.String(), "Usage: honeyprompt") || !strings.Contains(stdout.String(), "-summary") || stderr.Len() != 0 {
 		t.Fatalf("code = %d, stdout = %s, stderr = %s", code, stdout.String(), stderr.String())
 	}
 }

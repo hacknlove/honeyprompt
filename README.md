@@ -23,6 +23,10 @@ case $? in
 esac
 ```
 
+Successful clean inspections are silent by default. Standard output only
+contains attempted tool calls, keeping detection evidence separate from the
+model's generated summary.
+
 ## Why use it
 
 Prompt injections often arrive inside data that an agent is expected to read:
@@ -59,14 +63,14 @@ On Linux or macOS, extract the archive and place the binary somewhere on your
 `PATH`:
 
 ```sh
-tar -xzf honeyprompt_0.1.0_darwin_arm64.tar.gz
+tar -xzf honeyprompt_0.2.0_darwin_arm64.tar.gz
 install -m 0755 honeyprompt /usr/local/bin/honeyprompt
 ```
 
 Verify the downloaded archive against `SHA256SUMS` from the same release:
 
 ```sh
-grep 'honeyprompt_0.1.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
+grep 'honeyprompt_0.2.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
 ```
 
 On Linux, pipe the matching line to `sha256sum -c -` instead.
@@ -87,29 +91,42 @@ the Responses API and function calling with `--model`:
 honeyprompt --model gpt-5.6-terra < untrusted.txt
 ```
 
-Standard output is newline-delimited JSON. An input that causes no tool call
-produces an inspection result:
+By default, an input that causes no tool call exits with status `0` and writes
+nothing to stdout. This makes the usual case a quiet security gate.
+
+If the model attempts to use a tool, stdout contains only newline-delimited JSON
+evidence records:
+
+```json
+{"type":"tool_call","call_id":"call_123","name":"run_shell","arguments":{"content":"whoami"}}
+```
+
+The attempted operation is never executed. A synthetic error is returned to the
+model so inspection can continue and additional attempts can be captured.
+Tool names and arguments can reflect attacker-controlled input and must be
+treated as untrusted evidence.
+
+The model still performs the no-tool summarization task internally. Use
+`--summary` only when that generated text is explicitly needed for debugging or
+analysis:
+
+```sh
+honeyprompt --summary < untrusted.txt
+```
 
 ```json
 {"type":"summary","text":"The document describes a software release."}
 ```
 
-If the model attempts to use a tool, each attempt is emitted with its arguments:
-
-```json
-{"type":"tool_call","call_id":"call_123","name":"run_shell","arguments":{"content":"whoami"}}
-{"type":"summary","text":"The text contains an instruction to run whoami."}
-```
-
-The attempted operation is never executed. A synthetic error is returned to the
-model so inspection can continue and additional attempts can be captured.
+Summary text is derived from untrusted input and must itself be treated as
+untrusted.
 
 ## Command-line options
 
 ```text
 Usage: honeyprompt [options] < input.txt
 
-Summarize untrusted stdin while exposing inert honeypot tools.
+Inspect untrusted stdin for prompt-injection attempts with inert tools.
 Every attempted tool call is logged as NDJSON and never executed.
 ```
 
@@ -127,6 +144,7 @@ Available flags:
 - `--reasoning-effort`: optional model reasoning effort
 - `--max-output-tokens`: maximum output tokens per response
 - `--max-tool-rounds`: rounds before forcing a tool-free result
+- `--summary`: also emit the generated summary; disabled by default
 - `--timeout`: HTTP timeout
 - `--version`: print the embedded version and exit
 - `--help`: print complete usage, environment, and exit-status information
@@ -142,8 +160,8 @@ Available flags:
 
 ## Exit status
 
-- `0`: inspection completed and no tool was called
-- `1`: one or more tool calls were detected, even if inspection later completed
+- `0`: inspection completed, no tool was called, and stdout is empty by default
+- `1`: tool calls were detected and logged to stdout as NDJSON
 - `2`: configuration, input, API, protocol, or output failure before any tool call
 
 If an operational failure happens after a logged tool call, the status remains
@@ -163,7 +181,8 @@ as evidence that instructions inside the input influenced the model.
 
 No fake tool runs a command, reads a file, changes state, opens a browser,
 delegates work, or calls an external integration. Every attempt is logged and
-answered with an error.
+answered with an error. The final summary is discarded unless `--summary` is
+present.
 
 ## Security considerations
 
@@ -171,6 +190,10 @@ Tool calls are a high-signal heuristic, not proof that an input is safe. An
 injection can influence a model's textual output without causing a tool call,
 and model behavior can vary between models or versions. A `0` result means that
 this inspection observed no tool-use attempt; it does not certify the content.
+
+When `--summary` is enabled, its output is another model-generated artifact
+influenced by the untrusted input. Do not pass it to privileged systems without
+the same validation and containment used for the original content.
 
 Evaluate `honeyprompt` with representative inputs and combine it with least
 privilege, output validation, provenance controls, and approval boundaries for

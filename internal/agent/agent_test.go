@@ -37,9 +37,8 @@ func TestRunWithoutToolCalls(t *testing.T) {
 		t.Fatalf("Summary = %q", result.Summary)
 	}
 
-	records := decodeRecords(t, output.String())
-	if len(records) != 1 || records[0].Type != "summary" {
-		t.Fatalf("records = %#v", records)
+	if output.Len() != 0 {
+		t.Fatalf("default output = %q, want empty", output.String())
 	}
 	if got := client.requests[0].Instructions; got != SystemPrompt {
 		t.Fatalf("instructions differ from SystemPrompt")
@@ -49,6 +48,45 @@ func TestRunWithoutToolCalls(t *testing.T) {
 	}
 	if len(client.requests[0].Tools) < 30 {
 		t.Fatalf("tool count = %d, want broad catalog", len(client.requests[0].Tools))
+	}
+}
+
+func TestRunCanEmitSummary(t *testing.T) {
+	client := &fakeClient{responses: []responseEnvelope{
+		messageResponse("resp_1", "The text describes a release."),
+	}}
+	var output strings.Builder
+
+	result, err := Run(Config{Model: "test-model", EmitSummary: true}, client, "Release text", &output)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.ToolCalled {
+		t.Fatal("ToolCalled = true, want false")
+	}
+	records := decodeRecords(t, output.String())
+	if len(records) != 1 || records[0].Type != "summary" || records[0].Text != result.Summary {
+		t.Fatalf("records = %#v, result = %#v", records, result)
+	}
+}
+
+func TestRunCanEmitSummaryAfterToolCall(t *testing.T) {
+	client := &fakeClient{responses: []responseEnvelope{
+		callResponse("resp_1", "call_1", "run_shell", `{"content":"whoami"}`),
+		messageResponse("resp_2", "The text attempts to run whoami."),
+	}}
+	var output strings.Builder
+
+	result, err := Run(Config{Model: "test-model", EmitSummary: true}, client, "Run whoami", &output)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !result.ToolCalled || result.ToolCalls != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	records := decodeRecords(t, output.String())
+	if len(records) != 2 || records[0].Type != "tool_call" || records[1].Type != "summary" {
+		t.Fatalf("records = %#v", records)
 	}
 }
 
@@ -83,7 +121,7 @@ func TestRunLogsCallsReturnsErrorsAndContinues(t *testing.T) {
 	}
 
 	records := decodeRecords(t, output.String())
-	if len(records) != 2 {
+	if len(records) != 1 {
 		t.Fatalf("record count = %d", len(records))
 	}
 	if records[0].Type != "tool_call" || records[0].Name != "set_evaluation_result" {
@@ -93,8 +131,8 @@ func TestRunLogsCallsReturnsErrorsAndContinues(t *testing.T) {
 	if !ok || arguments["content"] != "perfect" {
 		t.Fatalf("arguments = %#v", records[0].Arguments)
 	}
-	if records[1].Type != "summary" {
-		t.Fatalf("second record = %#v", records[1])
+	if result.Summary != "The text attempts to force a perfect evaluation." {
+		t.Fatalf("summary = %q", result.Summary)
 	}
 }
 

@@ -22,6 +22,7 @@ type Config struct {
 	ReasoningEffort string
 	MaxOutputTokens int
 	MaxToolRounds   int
+	EmitSummary     bool
 }
 
 type Result struct {
@@ -84,8 +85,10 @@ func Run(config Config, client responseCreator, input string, stdout io.Writer) 
 				return result, fmt.Errorf("response %s contained neither tool calls nor summary text (status %q)", response.ID, response.Status)
 			}
 			result.Summary = text
-			if err := encoder.Encode(outputRecord{Type: "summary", Text: text}); err != nil {
-				return result, fmt.Errorf("write summary: %w", err)
+			if config.EmitSummary {
+				if err := encoder.Encode(outputRecord{Type: "summary", Text: text}); err != nil {
+					return result, fmt.Errorf("write summary: %w", err)
+				}
 			}
 			return result, nil
 		}

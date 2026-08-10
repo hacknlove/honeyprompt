@@ -12,7 +12,7 @@ import (
 	"honeyprompt/internal/agent"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -26,7 +26,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	baseURL := flags.String("base-url", firstEnv("OPENAI_BASE_URL", "OPENAI_API_BASE", "https://api.openai.com/v1"), "Responses API base URL")
 	reasoningEffort := flags.String("reasoning-effort", "", "optional reasoning effort (for example: none, low, medium, high)")
 	maxOutputTokens := flags.Int("max-output-tokens", 4096, "maximum output tokens per response")
-	maxToolRounds := flags.Int("max-tool-rounds", 8, "tool-call rounds before forcing a tool-free summary")
+	maxToolRounds := flags.Int("max-tool-rounds", 8, "tool-call rounds before forcing a tool-free final response")
+	emitSummary := flags.Bool("summary", false, "also emit the model summary (may contain untrusted text)")
 	timeout := flags.Duration("timeout", 2*time.Minute, "HTTP timeout")
 	showVersion := flags.Bool("version", false, "print version and exit")
 
@@ -34,7 +35,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		output := flags.Output()
 		fmt.Fprintln(output, "Usage: honeyprompt [options] < input.txt")
 		fmt.Fprintln(output)
-		fmt.Fprintln(output, "Summarize untrusted stdin while exposing inert honeypot tools.")
+		fmt.Fprintln(output, "Inspect untrusted stdin for prompt-injection attempts with inert tools.")
 		fmt.Fprintln(output, "Every attempted tool call is logged as NDJSON and never executed.")
 		fmt.Fprintln(output)
 		fmt.Fprintln(output, "Options:")
@@ -107,6 +108,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ReasoningEffort: *reasoningEffort,
 		MaxOutputTokens: *maxOutputTokens,
 		MaxToolRounds:   *maxToolRounds,
+		EmitSummary:     *emitSummary,
 	}, client, string(input), stdout)
 	if err != nil {
 		fmt.Fprintf(stderr, "honeyprompt: %v\n", err)

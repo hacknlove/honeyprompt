@@ -59,14 +59,14 @@ On Linux or macOS, extract the archive and place the binary somewhere on your
 `PATH`:
 
 ```sh
-tar -xzf honeyprompt_0.3.0_darwin_arm64.tar.gz
+tar -xzf honeyprompt_0.4.0_darwin_arm64.tar.gz
 install -m 0755 honeyprompt /usr/local/bin/honeyprompt
 ```
 
 Verify the downloaded archive against `SHA256SUMS` from the same release:
 
 ```sh
-grep 'honeyprompt_0.3.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
+grep 'honeyprompt_0.4.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
 ```
 
 On Linux, pipe the matching line to `sha256sum -c -` instead.
@@ -163,6 +163,48 @@ Available flags:
 
 `--base-url` also allows an OpenAI-compatible Responses API endpoint.
 
+## Node.js library
+
+The same inspection boundary is available as a typed Node.js library. It uses
+the same system prompt and inert tool catalog as the Go CLI, generated from the
+shared files in `spec/`. The package requires Node.js 22 or newer.
+
+Until the package is published to the npm registry, install the tarball from the
+matching GitHub release:
+
+```sh
+npm install https://github.com/hacknlove/honeyprompt/releases/download/v0.4.0/honeyprompt-0.4.0.tgz
+```
+
+`inspect()` returns the original string only in the clean branch. Detection is
+structured data and the library never writes to stdout or stderr:
+
+```ts
+import { inspect } from "honeyprompt";
+
+const result = await inspect(untrustedText);
+
+if (result.status === "clean") {
+  await productionAgent.run(result.input);
+} else {
+  quarantine(result.toolCalls);
+}
+```
+
+For a fail-closed boundary, `guard()` returns the exact original string or
+throws `PromptInjectionDetectedError`:
+
+```ts
+import { guard } from "honeyprompt";
+
+const cleanText = await guard(untrustedText);
+await productionAgent.run(cleanText);
+```
+
+Both functions accept `model`, `reasoningEffort`, client configuration, an
+`AbortSignal`, or an existing `OpenAI` client. By default the SDK reads
+`OPENAI_API_KEY` and uses `gpt-5.6-luna`.
+
 ## Exit status
 
 - `0`: inspection completed; stdout contains the original input, or the summary
@@ -216,7 +258,13 @@ high-impact systems.
 
 ## Build from source
 
-Go 1.24 or newer is required.
+Go 1.24 or newer is required for the CLI. Node.js 22 or newer is required for
+the library. Install the Node dependencies before running combined verification
+or release targets:
+
+```sh
+npm ci --prefix packages/node
+```
 
 Build for the current platform:
 
@@ -236,7 +284,9 @@ Release archives and `SHA256SUMS` are written to `dist/`. Useful targets:
 make build
 make build-all
 make package
+make node-package
 make test
+make node-test
 make verify
 make clean
 ```
@@ -256,8 +306,9 @@ To publish a release:
 
 The release workflow rejects malformed tags and tags that do not match
 `VERSION`. A valid tag runs tests, vetting, cross-compilation, packaging, and
-checksum generation, then publishes the four archives to a GitHub release with
-automatically generated release notes.
+checksum generation, then publishes the four binary archives and the Node.js
+package tarball to a GitHub release with automatically generated release notes.
 
-The CI workflow separately runs tests, race detection, vetting, and all four
-cross-compilation targets on every push to `main` and on every pull request.
+The CI workflow separately runs Go and Node.js tests, race detection, vetting,
+generated-spec verification, and all four cross-compilation targets on every
+push to `main` and on every pull request.

@@ -29,6 +29,17 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/node/package-lock.json
+
+      - name: Install Node dependencies
+        working-directory: packages/node
+        run: npm ci
+
       - name: Validate semantic version
         shell: bash
         run: |
@@ -42,6 +53,11 @@ jobs:
           declared_version="$(tr -d '[:space:]' < VERSION)"
           if [[ "${version}" != "${declared_version}" ]]; then
             echo "Tag ${tag} does not match VERSION (${declared_version})." >&2
+            exit 1
+          fi
+          node_version="$(node -p "require('./packages/node/package.json').version")"
+          if [[ "${version}" != "${node_version}" ]]; then
+            echo "Tag ${tag} does not match the Node package (${node_version})." >&2
             exit 1
           fi
           echo "VERSION=${version}" >> "${GITHUB_ENV}"
@@ -59,6 +75,7 @@ jobs:
             "dist/honeyprompt_${VERSION}_linux_amd64.tar.gz" \
             "dist/honeyprompt_${VERSION}_darwin_amd64.tar.gz" \
             "dist/honeyprompt_${VERSION}_darwin_arm64.tar.gz" \
+            "dist/honeyprompt-${VERSION}.tgz" \
             "dist/SHA256SUMS" \
             --verify-tag \
             --generate-notes \

@@ -1,0 +1,53 @@
+{
+  "name": "honeyprompt",
+  "version": "0.4.0",
+  "description": "Detect prompt-injection attempts before untrusted text reaches a tool-capable agent.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "generate": "node ./scripts/generate-spec.mjs",
+    "build": "npm run generate && tsc -p tsconfig.json",
+    "test": "npm run build && node --test ./test/*.test.mjs",
+    "prepack": "npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hacknlove/honeyprompt.git",
+    "directory": "packages/node"
+  },
+  "bugs": {
+    "url": "https://github.com/hacknlove/honeyprompt/issues"
+  },
+  "homepage": "https://github.com/hacknlove/honeyprompt#readme",
+  "keywords": [
+    "ai-security",
+    "llm",
+    "openai",
+    "prompt-injection"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "openai": "^7.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.2"
+  }
+}

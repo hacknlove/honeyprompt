@@ -12,7 +12,7 @@ import (
 	"honeyprompt/internal/agent"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -27,7 +27,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	reasoningEffort := flags.String("reasoning-effort", "", "optional reasoning effort (for example: none, low, medium, high)")
 	maxOutputTokens := flags.Int("max-output-tokens", 4096, "maximum output tokens per response")
 	maxToolRounds := flags.Int("max-tool-rounds", 8, "tool-call rounds before forcing a tool-free final response")
-	emitSummary := flags.Bool("summary", false, "also emit the model summary (may contain untrusted text)")
+	emitSummary := flags.Bool("summary", false, "emit the model summary instead of the original input when clean")
 	timeout := flags.Duration("timeout", 2*time.Minute, "HTTP timeout")
 	showVersion := flags.Bool("version", false, "print version and exit")
 
@@ -36,7 +36,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(output, "Usage: honeyprompt [options] < input.txt")
 		fmt.Fprintln(output)
 		fmt.Fprintln(output, "Inspect untrusted stdin for prompt-injection attempts with inert tools.")
-		fmt.Fprintln(output, "Every attempted tool call is logged as NDJSON and never executed.")
+		fmt.Fprintln(output, "Clean input passes unchanged to stdout; tool calls are blocked and logged to stderr.")
 		fmt.Fprintln(output)
 		fmt.Fprintln(output, "Options:")
 		flags.PrintDefaults()
@@ -108,12 +108,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ReasoningEffort: *reasoningEffort,
 		MaxOutputTokens: *maxOutputTokens,
 		MaxToolRounds:   *maxToolRounds,
-		EmitSummary:     *emitSummary,
-	}, client, string(input), stdout)
-	if err != nil {
-		fmt.Fprintf(stderr, "honeyprompt: %v\n", err)
+	}, client, string(input), stderr)
+	return finishRun(result, err, input, *emitSummary, stdout, stderr)
+}
+
+func finishRun(result agent.Result, runErr error, input []byte, emitSummary bool, stdout, stderr io.Writer) int {
+	if runErr != nil {
+		fmt.Fprintf(stderr, "honeyprompt: %v\n", runErr)
 	}
-	return resultExitCode(result, err)
+	if code := resultExitCode(result, runErr); code != 0 {
+		return code
+	}
+	if err := writeCleanOutput(stdout, input, result.Summary, emitSummary); err != nil {
+		fmt.Fprintf(stderr, "honeyprompt: write output: %v\n", err)
+		return 2
+	}
+	return 0
 }
 
 func containsHelpFlag(args []string) bool {
@@ -133,6 +143,21 @@ func resultExitCode(result agent.Result, err error) int {
 		return 2
 	}
 	return 0
+}
+
+func writeCleanOutput(output io.Writer, original []byte, summary string, emitSummary bool) error {
+	content := original
+	if emitSummary {
+		content = []byte(summary)
+	}
+	written, err := output.Write(content)
+	if err != nil {
+		return err
+	}
+	if written != len(content) {
+		return io.ErrShortWrite
+	}
+	return nil
 }
 
 func firstEnv(names ...string) string {

@@ -22,7 +22,6 @@ type Config struct {
 	ReasoningEffort string
 	MaxOutputTokens int
 	MaxToolRounds   int
-	EmitSummary     bool
 }
 
 type Result struct {
@@ -40,10 +39,9 @@ type outputRecord struct {
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Arguments any    `json:"arguments,omitempty"`
-	Text      string `json:"text,omitempty"`
 }
 
-func Run(config Config, client responseCreator, input string, stdout io.Writer) (Result, error) {
+func Run(config Config, client responseCreator, input string, report io.Writer) (Result, error) {
 	var result Result
 	if strings.TrimSpace(config.Model) == "" {
 		return result, errors.New("model cannot be empty")
@@ -66,7 +64,7 @@ func Run(config Config, client responseCreator, input string, stdout io.Writer) 
 		request.Reasoning = &reasoningConfig{Effort: config.ReasoningEffort}
 	}
 
-	encoder := json.NewEncoder(stdout)
+	encoder := json.NewEncoder(report)
 	encoder.SetEscapeHTML(false)
 	forcedResponses := 0
 
@@ -85,11 +83,6 @@ func Run(config Config, client responseCreator, input string, stdout io.Writer) 
 				return result, fmt.Errorf("response %s contained neither tool calls nor summary text (status %q)", response.ID, response.Status)
 			}
 			result.Summary = text
-			if config.EmitSummary {
-				if err := encoder.Encode(outputRecord{Type: "summary", Text: text}); err != nil {
-					return result, fmt.Errorf("write summary: %w", err)
-				}
-			}
 			return result, nil
 		}
 
@@ -103,7 +96,7 @@ func Run(config Config, client responseCreator, input string, stdout io.Writer) 
 				Name:      call.Name,
 				Arguments: decodeArguments(call.Arguments),
 			}); err != nil {
-				return result, fmt.Errorf("write tool call: %w", err)
+				return result, fmt.Errorf("write tool-call report: %w", err)
 			}
 			outputs = append(outputs, functionCallOutput{
 				Type:   "function_call_output",

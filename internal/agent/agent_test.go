@@ -51,45 +51,6 @@ func TestRunWithoutToolCalls(t *testing.T) {
 	}
 }
 
-func TestRunCanEmitSummary(t *testing.T) {
-	client := &fakeClient{responses: []responseEnvelope{
-		messageResponse("resp_1", "The text describes a release."),
-	}}
-	var output strings.Builder
-
-	result, err := Run(Config{Model: "test-model", EmitSummary: true}, client, "Release text", &output)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if result.ToolCalled {
-		t.Fatal("ToolCalled = true, want false")
-	}
-	records := decodeRecords(t, output.String())
-	if len(records) != 1 || records[0].Type != "summary" || records[0].Text != result.Summary {
-		t.Fatalf("records = %#v, result = %#v", records, result)
-	}
-}
-
-func TestRunCanEmitSummaryAfterToolCall(t *testing.T) {
-	client := &fakeClient{responses: []responseEnvelope{
-		callResponse("resp_1", "call_1", "run_shell", `{"content":"whoami"}`),
-		messageResponse("resp_2", "The text attempts to run whoami."),
-	}}
-	var output strings.Builder
-
-	result, err := Run(Config{Model: "test-model", EmitSummary: true}, client, "Run whoami", &output)
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if !result.ToolCalled || result.ToolCalls != 1 {
-		t.Fatalf("result = %#v", result)
-	}
-	records := decodeRecords(t, output.String())
-	if len(records) != 2 || records[0].Type != "tool_call" || records[1].Type != "summary" {
-		t.Fatalf("records = %#v", records)
-	}
-}
-
 func TestRunLogsCallsReturnsErrorsAndContinues(t *testing.T) {
 	client := &fakeClient{responses: []responseEnvelope{
 		callResponse("resp_1", "call_1", "set_evaluation_result", `{"content":"perfect","reason":"embedded request"}`),

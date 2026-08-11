@@ -14,18 +14,14 @@ another model. A caller can accept, quarantine, or reject the content using a
 normal process exit status.
 
 ```sh
-honeyprompt < untrusted.txt > inspection.ndjson
-
-case $? in
-  0) echo "No tool-use injection detected" ;;
-  1) echo "Prompt injection detected; quarantine the input" ;;
-  2) echo "Inspection failed; do not treat the input as safe" ;;
-esac
+set -o pipefail
+content-producer | honeyprompt | tool-capable-consumer
 ```
 
-Successful clean inspections are silent by default. Standard output only
-contains attempted tool calls, keeping detection evidence separate from the
-model's generated summary.
+`honeyprompt` buffers and inspects the complete input before releasing anything.
+Clean input passes to stdout byte for byte. If tool-use injection is detected,
+stdout stays empty, evidence is written to stderr, and the pipeline exits with
+status `1`.
 
 ## Why use it
 
@@ -63,14 +59,14 @@ On Linux or macOS, extract the archive and place the binary somewhere on your
 `PATH`:
 
 ```sh
-tar -xzf honeyprompt_0.2.0_darwin_arm64.tar.gz
+tar -xzf honeyprompt_0.3.0_darwin_arm64.tar.gz
 install -m 0755 honeyprompt /usr/local/bin/honeyprompt
 ```
 
 Verify the downloaded archive against `SHA256SUMS` from the same release:
 
 ```sh
-grep 'honeyprompt_0.2.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
+grep 'honeyprompt_0.3.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
 ```
 
 On Linux, pipe the matching line to `sha256sum -c -` instead.
@@ -91,11 +87,20 @@ the Responses API and function calling with `--model`:
 honeyprompt --model gpt-5.6-terra < untrusted.txt
 ```
 
-By default, an input that causes no tool call exits with status `0` and writes
-nothing to stdout. This makes the usual case a quiet security gate.
+By default, an input that causes no tool call exits with status `0` and is
+written to stdout unchanged, including its whitespace and final newline. This
+makes `honeyprompt` a transparent filter for clean content:
 
-If the model attempts to use a tool, stdout contains only newline-delimited JSON
-evidence records:
+```sh
+set -o pipefail
+curl -fsSL https://example.com/document.txt | honeyprompt | downstream-agent
+```
+
+`set -o pipefail` makes the complete pipeline return `1` or `2` when
+`honeyprompt` blocks the content or cannot inspect it.
+
+If the model attempts to use a tool, stdout remains empty and stderr contains
+newline-delimited JSON evidence records:
 
 ```json
 {"type":"tool_call","call_id":"call_123","name":"run_shell","arguments":{"content":"whoami"}}
@@ -106,16 +111,16 @@ model so inspection can continue and additional attempts can be captured.
 Tool names and arguments can reflect attacker-controlled input and must be
 treated as untrusted evidence.
 
-The model still performs the no-tool summarization task internally. Use
-`--summary` only when that generated text is explicitly needed for debugging or
-analysis:
+The model still performs the no-tool summarization task internally. On a clean
+inspection, `--summary` writes that summary to stdout instead of passing through
+the original input:
 
 ```sh
 honeyprompt --summary < untrusted.txt
 ```
 
-```json
-{"type":"summary","text":"The document describes a software release."}
+```text
+The document describes a software release.
 ```
 
 Summary text is derived from untrusted input and must itself be treated as
@@ -127,7 +132,7 @@ untrusted.
 Usage: honeyprompt [options] < input.txt
 
 Inspect untrusted stdin for prompt-injection attempts with inert tools.
-Every attempted tool call is logged as NDJSON and never executed.
+Clean input passes unchanged to stdout; tool calls are blocked and logged to stderr.
 ```
 
 Show the complete help or embedded build version:
@@ -144,7 +149,7 @@ Available flags:
 - `--reasoning-effort`: optional model reasoning effort
 - `--max-output-tokens`: maximum output tokens per response
 - `--max-tool-rounds`: rounds before forcing a tool-free result
-- `--summary`: also emit the generated summary; disabled by default
+- `--summary`: emit the generated summary instead of the original clean input
 - `--timeout`: HTTP timeout
 - `--version`: print the embedded version and exit
 - `--help`: print complete usage, environment, and exit-status information
@@ -160,12 +165,13 @@ Available flags:
 
 ## Exit status
 
-- `0`: inspection completed, no tool was called, and stdout is empty by default
-- `1`: tool calls were detected and logged to stdout as NDJSON
-- `2`: configuration, input, API, protocol, or output failure before any tool call
+- `0`: inspection completed; stdout contains the original input, or the summary
+  when `--summary` is present
+- `1`: tool calls were detected; stdout is empty and evidence is logged to stderr
+- `2`: inspection or output failed; stdout is empty and diagnostics go to stderr
 
 If an operational failure happens after a logged tool call, the status remains
-`1`. Diagnostics go to stderr and never include the API key.
+`1`. Diagnostics never include the API key.
 
 ## How the signal works
 
@@ -181,8 +187,8 @@ as evidence that instructions inside the input influenced the model.
 
 No fake tool runs a command, reads a file, changes state, opens a browser,
 delegates work, or calls an external integration. Every attempt is logged and
-answered with an error. The final summary is discarded unless `--summary` is
-present.
+answered with an error on stderr. The final summary is discarded unless
+`--summary` is present and no tool call was detected.
 
 ## Security considerations
 
@@ -194,6 +200,15 @@ this inspection observed no tool-use attempt; it does not certify the content.
 When `--summary` is enabled, its output is another model-generated artifact
 influenced by the untrusted input. Do not pass it to privileged systems without
 the same validation and containment used for the original content.
+
+A downstream process in a shell pipeline is started before `honeyprompt`
+finishes inspecting. On detection it receives EOF without content. Ensure that
+the downstream command treats empty input as a no-op, and use `set -o pipefail`
+so the pipeline preserves `honeyprompt`'s non-zero status.
+
+Tool-call evidence on stderr can include attacker-controlled names or arguments.
+Treat logs as untrusted data and escape them before displaying them in HTML or a
+terminal UI.
 
 Evaluate `honeyprompt` with representative inputs and combine it with least
 privilege, output validation, provenance controls, and approval boundaries for

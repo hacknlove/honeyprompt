@@ -7,7 +7,7 @@ returned as evidence and are never executed.
 Requires Node.js 22 or newer.
 
 ```sh
-npm install https://github.com/hacknlove/honeyprompt/releases/download/v0.4.0/honeyprompt-0.4.0.tgz
+npm install honeyprompt
 ```
 
 ```ts

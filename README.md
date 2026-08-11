@@ -169,12 +169,12 @@ The same inspection boundary is available as a typed Node.js library. It uses
 the same system prompt and inert tool catalog as the Go CLI, generated from the
 shared files in `spec/`. The package requires Node.js 22 or newer.
 
-Until the package is published to the npm registry, install the tarball from the
-matching GitHub release:
-
 ```sh
-npm install https://github.com/hacknlove/honeyprompt/releases/download/v0.4.0/honeyprompt-0.4.0.tgz
+npm install honeyprompt
 ```
+
+The matching package tarball is also attached to every GitHub release and
+covered by `SHA256SUMS`.
 
 `inspect()` returns the original string only in the clean branch. Detection is
 structured data and the library never writes to stdout or stderr:

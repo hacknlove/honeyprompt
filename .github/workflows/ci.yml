@@ -22,11 +22,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
-        run: go test -race -count=1 ./...
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/node/package-lock.json
 
-      - name: Vet
-        run: go vet ./...
+      - name: Install Node dependencies
+        working-directory: packages/node
+        run: npm ci
+
+      - name: Verify
+        run: make verify
+
+      - name: Verify generated specification
+        run: git diff --exit-code -- packages/node/src/generated-spec.ts
 
       - name: Cross-compile
         run: make build-all VERSION=ci

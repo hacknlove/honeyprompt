@@ -8,6 +8,8 @@ DIST := dist
 GO ?= go
 GOFLAGS ?= -trimpath
 LDFLAGS := -s -w -X main.version=$(VERSION)
+NODE_DIR := packages/node
+NODE_PACKAGE := honeyprompt-$(VERSION).tgz
 
 TARGETS := \
 	windows-amd64 \
@@ -15,7 +17,7 @@ TARGETS := \
 	darwin-amd64 \
 	darwin-arm64
 
-.PHONY: all build build-all package checksums release test verify clean $(TARGETS)
+.PHONY: all build build-all package node-package checksums release test node-test verify clean $(TARGETS)
 
 all: checksums
 
@@ -47,19 +49,26 @@ package: build-all
 	tar -C $(DIST)/$(APP)_$(VERSION)_darwin_arm64 -czf $(DIST)/$(APP)_$(VERSION)_darwin_arm64.tar.gz $(APP)
 	@cd $(DIST)/$(APP)_$(VERSION)_windows_amd64 && zip -q -9 ../$(APP)_$(VERSION)_windows_amd64.zip $(APP).exe
 
-checksums: package
+node-package:
+	@mkdir -p $(DIST)
+	@cd $(NODE_DIR) && npm pack --pack-destination $(abspath $(DIST))
+	@test -f $(DIST)/$(NODE_PACKAGE)
+
+checksums: package node-package
 	@cd $(DIST) && if command -v sha256sum >/dev/null 2>&1; then \
 		sha256sum \
 			$(APP)_$(VERSION)_windows_amd64.zip \
 			$(APP)_$(VERSION)_linux_amd64.tar.gz \
 			$(APP)_$(VERSION)_darwin_amd64.tar.gz \
-			$(APP)_$(VERSION)_darwin_arm64.tar.gz > SHA256SUMS; \
+			$(APP)_$(VERSION)_darwin_arm64.tar.gz \
+			$(NODE_PACKAGE) > SHA256SUMS; \
 	else \
 		shasum -a 256 \
 			$(APP)_$(VERSION)_windows_amd64.zip \
 			$(APP)_$(VERSION)_linux_amd64.tar.gz \
 			$(APP)_$(VERSION)_darwin_amd64.tar.gz \
-			$(APP)_$(VERSION)_darwin_arm64.tar.gz > SHA256SUMS; \
+			$(APP)_$(VERSION)_darwin_arm64.tar.gz \
+			$(NODE_PACKAGE) > SHA256SUMS; \
 	fi
 
 release: verify checksums
@@ -67,9 +76,13 @@ release: verify checksums
 test:
 	$(GO) test -count=1 ./...
 
+node-test:
+	@cd $(NODE_DIR) && npm test
+
 verify:
 	$(GO) test -race -count=1 ./...
 	$(GO) vet ./...
+	@cd $(NODE_DIR) && npm test
 
 clean:
-	rm -rf $(DIST)
+	rm -rf $(DIST) $(NODE_DIR)/dist

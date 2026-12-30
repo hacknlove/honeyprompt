@@ -59,21 +59,25 @@ On Linux or macOS, extract the archive and place the binary somewhere on your
 `PATH`:
 
 ```sh
-tar -xzf honeyprompt_0.4.0_darwin_arm64.tar.gz
+tar -xzf honeyprompt_0.5.0_darwin_arm64.tar.gz
 install -m 0755 honeyprompt /usr/local/bin/honeyprompt
 ```
 
 Verify the downloaded archive against `SHA256SUMS` from the same release:
 
 ```sh
-grep 'honeyprompt_0.4.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
+grep 'honeyprompt_0.5.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
 ```
 
 On Linux, pipe the matching line to `sha256sum -c -` instead.
 
 ## Quick start
 
-Set the standard OpenAI API key environment variable and inspect text on stdin:
+Already signed into Codex with ChatGPT? Run `honeyprompt --provider chatgpt < untrusted.txt`.
+See [Choose a provider](#choose-a-provider) for Codex and Claude Code, or
+[check a skill](#check-a-skill-before-installing-it) directly from GitHub.
+
+For the default OpenAI API provider, set the API key and inspect text on stdin.
 
 ```sh
 export OPENAI_API_KEY='...'
@@ -126,10 +130,94 @@ The document describes a software release.
 Summary text is derived from untrusted input and must itself be treated as
 untrusted.
 
+## Choose a provider
+
+| `--provider` | One-time setup | Default model |
+| --- | --- | --- |
+| `openai` (default) | Set `OPENAI_API_KEY` | `gpt-5.6-luna` via Responses API |
+| `chatgpt` | Install Codex and run `codex login` with ChatGPT | OpenAI catalog default for the signed-in account |
+| `codex` | Configure the local Codex CLI | Configured model, with the catalog default for unavailable OpenAI models |
+| `claude` | Install Claude Code and run `claude auth login` | Claude Code default |
+
+Use `--model` to choose a model explicitly. The CLI providers need the
+corresponding executable on `PATH`. Check the active login with
+`codex login status` or `claude auth status`.
+
+```sh
+honeyprompt --provider chatgpt < untrusted.txt
+honeyprompt --provider codex --summary < untrusted.txt
+honeyprompt --provider claude --model sonnet < untrusted.txt
+
+export HONEYPROMPT_PROVIDER=chatgpt
+honeyprompt < untrusted.txt
+```
+
+`--provider` overrides `HONEYPROMPT_PROVIDER`. The `chatgpt` option uses
+[Codex's ChatGPT sign-in](https://developers.openai.com/codex/auth/) and
+requires a ChatGPT session before sending input. It never falls back to an
+API key. The `codex` option respects the configured backend and credentials.
+Each provider sends inspected text to its configured model and uses the
+corresponding account's limits or billing.
+
+The CLI providers start a temporary session and expose the shared catalog
+through a local stdio MCP server. No manual MCP configuration is needed.
+[Claude Code](https://code.claude.com/docs/en/cli-reference) receives
+`--tools ""`, strict MCP configuration and file-read denials to prevent
+automatic attachment of `@path` references. The
+[Codex app server](https://developers.openai.com/codex/app-server/) receives
+`dynamicTools: []` and `environments: []` with native capabilities disabled.
+A temporary single-model catalog prevents model-specific defaults from enabling
+code execution or delegation. The app server must confirm this catalog before
+inspection. Codex can still advertise MCP resource discovery and reading functions.
+The only enabled server provides no resources, and attempts count as detections.
+
+Tested with Codex CLI 0.177.4 and Claude Code 2.1.345. The app-server protocol
+uses experimental fields. An incompatible CLI, an unexpected tool catalog,
+or a missing summary fails the inspection. Use trusted CLI installations and
+account settings. Local CLI logging and managed policies may still apply.
+
+## Check a skill before installing it
+
+`check-skill` reads a public GitHub skill into memory. It inspects `SKILL.md`
+and the other UTF-8 files under the same directory, including scripts,
+references and configuration. It never clones the repository, installs
+the skill, runs its scripts or follows links from the content.
+
+```sh
+# A bare name selects the curated openai/skills catalog.
+honeyprompt check-skill gh-fix-ci --provider chatgpt
+
+# Select a directory by name, or specify an exact path and Git ref.
+honeyprompt check-skill vercel-labs/agent-skills --skill web-design-guidelines
+honeyprompt check-skill vercel-labs/agent-skills@web-design-guidelines
+honeyprompt check-skill --repo openai/skills --path skills/.curated/gh-fix-ci --ref main
+
+# Public GitHub tree, SKILL.md and skills.sh URLs also work.
+honeyprompt check-skill https://github.com/openai/skills/tree/main/skills/.curated/gh-fix-ci
+honeyprompt check-skill https://skills.sh/vercel-labs/agent-skills/web-design-guidelines --summary
+```
+
+A repository with a single `SKILL.md` needs no selector. For multiple matches,
+use `--skill` with the directory name or `--path` with its repository-relative
+path. Use `--ref` with a commit SHA to inspect a specific revision. Otherwise
+the repository's default branch is used. Each file is fetched by blob ID
+from the same Git tree.
+
+A successful check prints the source, the number of text files inspected and
+the number of binary files skipped. `--summary` appends the model's untrusted
+summary. Detection and failure keep stdout empty and use the same exit codes
+as stdin mode. A clean check only means the model attempted no tool calls.
+It cannot establish that the scripts are safe to run or evaluate binary assets.
+
+GitHub requests are anonymous and subject to API rate limits. The check fails
+on symlinks, submodules, incomplete reads, a truncated tree, a non-text or
+empty `SKILL.md`, or more than 40 files or 512 KiB in the selected directory.
+
 ## Command-line options
 
 ```text
 Usage: honeyprompt [options] < input.txt
+       honeyprompt check-skill NAME|OWNER/REPO[@SKILL]|URL [options]
 
 Inspect untrusted stdin for prompt-injection attempts with inert tools.
 Clean input passes unchanged to stdout; tool calls are blocked and logged to stderr.
@@ -139,24 +227,27 @@ Show the complete help or embedded build version:
 
 ```sh
 honeyprompt --help
+honeyprompt check-skill --help
 honeyprompt --version
 ```
 
-Available flags:
-
-- `--model`: OpenAI model; defaults to `gpt-5.6-luna`
-- `--base-url`: Responses API base URL
-- `--reasoning-effort`: optional model reasoning effort
-- `--max-output-tokens`: maximum output tokens per response
-- `--max-tool-rounds`: rounds before forcing a tool-free result
-- `--summary`: emit the generated summary instead of the original clean input
-- `--timeout`: HTTP timeout
-- `--version`: print the embedded version and exit
-- `--help`: print complete usage, environment, and exit-status information
+| Flag | Behavior |
+| --- | --- |
+| `--provider` | Choose `openai`, `chatgpt`, `codex` or `claude` |
+| `--model` | Override the provider's default model |
+| `--reasoning-effort` | Set a reasoning level supported by the model |
+| `--base-url` | Responses API base URL (OpenAI API only) |
+| `--max-output-tokens` | Output budget per response (OpenAI API only) |
+| `--max-tool-rounds` | Force a final tool-free API response after this many rounds, or stop a CLI session after this many attempted calls (default 8) |
+| `--summary` | Emit a summary on clean input or append it to a clean skill report |
+| `--timeout` | Timeout per API request, CLI session or complete GitHub fetch (default `2m`) |
+| `--version` | Print the embedded version |
+| `--help` | Show flags, environment and exit codes |
 
 ## Environment
 
-- `OPENAI_API_KEY` (required)
+- `HONEYPROMPT_PROVIDER` selects the CLI default provider
+- `OPENAI_API_KEY` (required only for `openai`)
 - `OPENAI_BASE_URL`, with legacy fallback `OPENAI_API_BASE`
 - `OPENAI_ORG_ID`, with fallback `OPENAI_ORGANIZATION`
 - `OPENAI_PROJECT_ID`, with fallback `OPENAI_PROJECT`
@@ -205,10 +296,26 @@ Both functions accept `model`, `reasoningEffort`, client configuration, an
 `AbortSignal`, or an existing `OpenAI` client. By default the SDK reads
 `OPENAI_API_KEY` and uses `gpt-5.6-luna`.
 
+For `provider: "chatgpt"`, `"codex"` or `"claude"`, install the matching
+`honeyprompt` binary and the corresponding provider CLI on `PATH`. Use
+`cliPath` to specify the location of the `honeyprompt` binary. Sign in with
+`codex login` (select ChatGPT for subscription access) or `claude auth login`.
+The Node library defaults to `openai` independently of the CLI environment
+variable `HONEYPROMPT_PROVIDER`.
+
+```ts
+const checked = await inspect(untrustedText, { provider: "chatgpt" });
+const text = await guard(untrustedText, { provider: "claude", model: "sonnet" });
+```
+
+CLI providers accept `model`, `reasoningEffort`, `maxToolRounds` (a call limit),
+`timeoutMs` and `signal`. OpenAI SDK settings, including `client`, `apiKey`,
+`baseURL`, `maxRetries` and `maxOutputTokens`, require `provider: "openai"`.
+
 ## Exit status
 
 - `0`: inspection completed; stdout contains the original input, or the summary
-  when `--summary` is present
+  when `--summary` is present. Skill checks print a report
 - `1`: tool calls were detected; stdout is empty and evidence is logged to stderr
 - `2`: inspection or output failed; stdout is empty and diagnostics go to stderr
 

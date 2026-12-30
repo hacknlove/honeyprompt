@@ -32,6 +32,7 @@ func TestResultExitCode(t *testing.T) {
 }
 
 func TestRunRequiresAPIKey(t *testing.T) {
+	t.Setenv("HONEYPROMPT_PROVIDER", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	var stdout, stderr bytes.Buffer
 	code := run(nil, strings.NewReader("hello"), &stdout, &stderr)
@@ -207,6 +208,7 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 
 func installAPIResponses(t *testing.T, responses ...string) {
 	t.Helper()
+	t.Setenv("HONEYPROMPT_PROVIDER", "")
 	oldTransport := http.DefaultTransport
 	index := 0
 	http.DefaultTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
@@ -234,4 +236,59 @@ func installAPIResponses(t *testing.T, responses ...string) {
 			t.Errorf("API requests = %d, want %d", index, len(responses))
 		}
 	})
+}
+
+func TestProviderValidation(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("HONEYPROMPT_PROVIDER", "claude")
+	for _, test := range []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"--provider", "other"}, "--provider"},
+		{[]string{"--provider", "openai"}, "OPENAI_API_KEY"},
+		{[]string{"--base-url", "https://example.test"}, "only supported"},
+		{[]string{"--provider", "chatgpt", "--max-output-tokens", "10"}, "only supported"},
+		{[]string{"--model", " "}, "--model"},
+		{[]string{"check-skill"}, "expected a skill name"},
+		{[]string{"check-skill", "owner/repo", "other"}, "one source"},
+		{[]string{"check-skill", "--repo", "owner/repo", "--url", "https://github.com/x/y"}, "one source"},
+	} {
+		var out, diagnostics bytes.Buffer
+		if code := run(test.args, strings.NewReader("input"), &out, &diagnostics); code != 2 || out.Len() != 0 || !strings.Contains(diagnostics.String(), test.message) {
+			t.Errorf("%v: code %d, stderr %q", test.args, code, &diagnostics)
+		}
+	}
+}
+
+func TestCheckSkillReport(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.String() {
+		case "https://api.github.com/repos/example/demo/git/trees/HEAD?recursive=1":
+			body = `{"tree":[{"path":"skills/foo/SKILL.md","type":"blob","mode":"100644","sha":"abcdef","size":9}]}`
+		case "https://api.github.com/repos/example/demo/git/blobs/abcdef":
+			body = "untrusted"
+		case "https://example.test/v1/responses":
+			data, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Contains(data, []byte("untrusted")) || bytes.Contains(data, []byte("stdin data")) {
+				t.Fatal("wrong inspection input")
+			}
+			body = `{"id":"resp_1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Model summary."}]}]}`
+		default:
+			t.Fatal(r.URL)
+		}
+		if r.URL.Host == "api.github.com" && r.Header.Get("Authorization") != "" {
+			t.Fatal("API key sent to GitHub")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	var out, diagnostics bytes.Buffer
+	code := run([]string{"check-skill", "--provider", "openai", "example/demo", "--skill", "foo", "--base-url", "https://example.test/v1", "--summary"}, strings.NewReader("stdin data"), &out, &diagnostics)
+	if code != 0 || !strings.Contains(out.String(), "no tool calls detected") || !strings.Contains(out.String(), "Model summary.") || strings.Contains(out.String(), "untrusted") || diagnostics.Len() != 0 {
+		t.Fatalf("status %d stdout %q stderr %q", code, &out, &diagnostics)
+	}
 }

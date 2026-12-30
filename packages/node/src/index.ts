@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { inspectCLI } from "./cli.js";
 
 import { SYSTEM_PROMPT, TOOL_DEFINITIONS } from "./generated-spec.js";
 
@@ -47,7 +48,12 @@ export interface InjectionInspection {
 
 export type InspectionResult = CleanInspection | InjectionInspection;
 
+export type Provider = "openai" | "chatgpt" | "codex" | "claude";
+
 export interface InspectOptions {
+  provider?: Provider;
+  /** Path to the honeyprompt binary for CLI-backed providers. */
+  cliPath?: string;
   model?: string;
   reasoningEffort?: ReasoningEffort;
   maxOutputTokens?: number;
@@ -128,6 +134,17 @@ export async function inspect(
     options.maxToolRounds ?? DEFAULT_MAX_TOOL_ROUNDS,
     "maxToolRounds",
   );
+  if (options.provider !== undefined && options.provider !== "openai") {
+    try {
+      return await inspectCLI(input, options);
+    } catch (error) {
+      if (error instanceof TypeError) throw error;
+      throw new HoneypromptOperationalError(
+        error instanceof Error ? error.message : "CLI inspection failed",
+      );
+    }
+  }
+  if (options.cliPath !== undefined) throw new TypeError("cliPath requires a CLI provider");
   const client = options.client ?? createClient(options);
   const createResponse = client.responses.create.bind(client.responses) as (
     request: ResponseRequest,

@@ -46,6 +46,22 @@ const result = await inspect(untrustedText, {
 });
 ```
 
+For `provider: "chatgpt"`, `"codex"` or `"claude"`, install the matching
+`honeyprompt` binary and the corresponding provider CLI on `PATH`. Use
+`cliPath` to specify the location of the `honeyprompt` binary. Sign in with
+`codex login` (select ChatGPT for subscription access) or `claude auth login`.
+The Node library defaults to `openai` independently of the CLI environment
+variable `HONEYPROMPT_PROVIDER`.
+
+```ts
+const checked = await inspect(untrustedText, { provider: "chatgpt" });
+const text = await guard(untrustedText, { provider: "claude", model: "sonnet" });
+```
+
+CLI providers accept `model`, `reasoningEffort`, `maxToolRounds` (a call limit),
+`timeoutMs` and `signal`. OpenAI SDK settings, including `client`, `apiKey`,
+`baseURL`, `maxRetries` and `maxOutputTokens`, require `provider: "openai"`.
+
 The library never writes to stdout or stderr. Operational failures throw
 `HoneypromptOperationalError`; detection is represented by the typed result
 from `inspect()` or by `PromptInjectionDetectedError` from `guard()`.

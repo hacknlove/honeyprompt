@@ -476,3 +476,7 @@ package tarball to a GitHub release with automatically generated release notes.
 The CI workflow separately runs Go and Node.js tests, race detection, vetting,
 generated-spec verification, and all four cross-compilation targets on every
 push to `main` and on every pull request.
+
+## License
+
+[MIT](LICENSE)

@@ -44,10 +44,10 @@ darwin-arm64:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(DIST)/$(APP)_$(VERSION)_darwin_arm64/$(APP) $(PACKAGE)
 
 package: build-all
-	tar -C $(DIST)/$(APP)_$(VERSION)_linux_amd64 -czf $(DIST)/$(APP)_$(VERSION)_linux_amd64.tar.gz $(APP)
-	tar -C $(DIST)/$(APP)_$(VERSION)_darwin_amd64 -czf $(DIST)/$(APP)_$(VERSION)_darwin_amd64.tar.gz $(APP)
-	tar -C $(DIST)/$(APP)_$(VERSION)_darwin_arm64 -czf $(DIST)/$(APP)_$(VERSION)_darwin_arm64.tar.gz $(APP)
-	@cd $(DIST)/$(APP)_$(VERSION)_windows_amd64 && zip -q -9 ../$(APP)_$(VERSION)_windows_amd64.zip $(APP).exe
+	tar -czf $(DIST)/$(APP)_$(VERSION)_linux_amd64.tar.gz LICENSE -C $(DIST)/$(APP)_$(VERSION)_linux_amd64 $(APP)
+	tar -czf $(DIST)/$(APP)_$(VERSION)_darwin_amd64.tar.gz LICENSE -C $(DIST)/$(APP)_$(VERSION)_darwin_amd64 $(APP)
+	tar -czf $(DIST)/$(APP)_$(VERSION)_darwin_arm64.tar.gz LICENSE -C $(DIST)/$(APP)_$(VERSION)_darwin_arm64 $(APP)
+	zip -q -9 -j $(DIST)/$(APP)_$(VERSION)_windows_amd64.zip LICENSE $(DIST)/$(APP)_$(VERSION)_windows_amd64/$(APP).exe
 
 node-package:
 	@mkdir -p $(DIST)

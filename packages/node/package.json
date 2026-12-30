@@ -2,6 +2,7 @@
   "name": "honeyprompt",
   "version": "0.6.0",
   "description": "Detect prompt-injection attempts before untrusted text reaches a tool-capable agent.",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

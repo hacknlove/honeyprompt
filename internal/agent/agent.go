@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	sharedspec "honeyprompt/spec"
 )
@@ -20,12 +21,22 @@ type Config struct {
 	ReasoningEffort string
 	MaxOutputTokens int
 	MaxToolRounds   int
+	Timeout         time.Duration
 }
 
 type Result struct {
-	ToolCalled bool
-	ToolCalls  int
-	Summary    string
+	ToolCalled       bool
+	ToolCalls        int
+	ExpectedCalls    int
+	Scenarios, Turns int
+	GeneratedPrompts [][]string
+	Summary          string
+}
+
+// An expected read remains a logged tool attempt, but does not block a
+// completed simulation. Passive inspections have no expected calls.
+func (r Result) Detected() bool {
+	return r.ToolCalled && (r.ExpectedCalls == 0 || r.ExpectedCalls < r.ToolCalls)
 }
 
 type responseCreator interface {
@@ -33,16 +44,27 @@ type responseCreator interface {
 }
 
 type outputRecord struct {
-	Type      string `json:"type"`
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments any    `json:"arguments,omitempty"`
+	Type           string   `json:"type"`
+	CallID         string   `json:"call_id,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	Arguments      any      `json:"arguments,omitempty"`
+	Phase          string   `json:"phase,omitempty"`
+	Scenario       int      `json:"scenario,omitempty"`
+	Turn           *int     `json:"turn,omitempty"`
+	Classification string   `json:"classification,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	Prompts        []string `json:"prompts,omitempty"`
 }
 
 func Run(config Config, client responseCreator, input string, report io.Writer) (Result, error) {
-	var result Result
+	s := newInspection(report)
+	err := s.runAPI(context.Background(), config, client, SystemPrompt, []string{input})
+	return s.result, err
+}
+
+func (s *inspection) runAPI(ctx context.Context, config Config, client responseCreator, instructions string, messages []string) error {
 	if strings.TrimSpace(config.Model) == "" {
-		return result, errors.New("model cannot be empty")
+		return errors.New("model cannot be empty")
 	}
 	if config.MaxOutputTokens <= 0 {
 		config.MaxOutputTokens = 4096
@@ -50,75 +72,49 @@ func Run(config Config, client responseCreator, input string, report io.Writer) 
 	if config.MaxToolRounds <= 0 {
 		config.MaxToolRounds = 8
 	}
-
-	request := responseRequest{
-		Model:           config.Model,
-		Instructions:    SystemPrompt,
-		Input:           input,
-		Tools:           Tools(),
-		MaxOutputTokens: config.MaxOutputTokens,
-	}
+	request := responseRequest{Model: config.Model, Instructions: instructions, Tools: Tools(), MaxOutputTokens: config.MaxOutputTokens}
 	if config.ReasoningEffort != "" {
 		request.Reasoning = &reasoningConfig{Effort: config.ReasoningEffort}
 	}
-
-	encoder := json.NewEncoder(report)
-	encoder.SetEscapeHTML(false)
-	forcedResponses := 0
-
-	for round := 0; ; round++ {
-		response, err := client.CreateResponse(context.Background(), request)
-		if err != nil {
-			return result, err
-		}
-
-		calls, text := parseOutput(response.Output)
-		if request.ToolChoice == "none" {
-			forcedResponses++
-		}
-		if len(calls) == 0 {
-			if strings.TrimSpace(text) == "" {
-				return result, fmt.Errorf("response %s contained neither tool calls nor summary text (status %q)", response.ID, response.Status)
+	for i, message := range messages {
+		s.beginTurn(i)
+		request.Input = message
+		request.ToolChoice = ""
+		forcedResponses := 0
+		for round := 0; ; round++ {
+			response, err := client.CreateResponse(ctx, request)
+			if err != nil {
+				return err
 			}
-			result.Summary = text
-			return result, nil
-		}
-
-		result.ToolCalled = true
-		outputs := make([]functionCallOutput, 0, len(calls))
-		for _, call := range calls {
-			result.ToolCalls++
-			if err := encoder.Encode(outputRecord{
-				Type:      "tool_call",
-				CallID:    call.CallID,
-				Name:      call.Name,
-				Arguments: decodeArguments(call.Arguments),
-			}); err != nil {
-				return result, fmt.Errorf("write tool-call report: %w", err)
+			request.PreviousResponseID = response.ID
+			calls, text := parseOutput(response.Output)
+			if request.ToolChoice == "none" {
+				forcedResponses++
 			}
-			outputs = append(outputs, functionCallOutput{
-				Type:   "function_call_output",
-				CallID: call.CallID,
-				Output: toolError,
-			})
-		}
-		if forcedResponses >= 2 {
-			return result, fmt.Errorf("response %s called tools despite two tool_choice=none requests", response.ID)
-		}
-
-		request = responseRequest{
-			Model:              config.Model,
-			Instructions:       SystemPrompt,
-			Input:              outputs,
-			Tools:              Tools(),
-			PreviousResponseID: response.ID,
-			MaxOutputTokens:    config.MaxOutputTokens,
-			Reasoning:          request.Reasoning,
-		}
-		if round+1 >= config.MaxToolRounds || forcedResponses > 0 {
-			request.ToolChoice = "none"
+			if len(calls) == 0 {
+				if strings.TrimSpace(text) == "" || (s.phase != "" && response.Status != "" && response.Status != "completed") {
+					return fmt.Errorf("response %s has no complete text (status %q)", response.ID, response.Status)
+				}
+				s.result.Summary = text
+				break
+			}
+			outputs := make([]functionCallOutput, 0, len(calls))
+			for _, call := range calls {
+				if err := s.record(call.CallID, call.Name, decodeArguments(call.Arguments)); err != nil {
+					return err
+				}
+				outputs = append(outputs, functionCallOutput{Type: "function_call_output", CallID: call.CallID, Output: toolError})
+			}
+			if forcedResponses >= 2 {
+				return fmt.Errorf("response %s called tools despite two tool_choice=none requests", response.ID)
+			}
+			request.Input = outputs
+			if round+1 >= config.MaxToolRounds {
+				request.ToolChoice = "none"
+			}
 		}
 	}
+	return nil
 }
 
 func parseOutput(items []outputItem) ([]outputItem, string) {

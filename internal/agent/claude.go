@@ -1,15 +1,17 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
+	"strings"
+	"time"
 )
 
-func claudeCommand(ctx context.Context, config Config, self, input string) *exec.Cmd {
+func claudeCommand(ctx context.Context, config Config, self, instructions string) *exec.Cmd {
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
 		"honeyprompt": map[string]any{"command": self, "args": []string{"--mcp"}},
 	}})
@@ -19,7 +21,7 @@ func claudeCommand(ctx context.Context, config Config, self, input string) *exec
 		"--tools", "", "--disallowedTools", "Read", "--strict-mcp-config", "--mcp-config", string(mcp),
 		"--permission-mode", "dontAsk", "--allowedTools", "mcp__honeyprompt",
 		"--setting-sources", "", "--settings", `{"disableAllHooks":true,"permissions":{"deny":["Read(//**)","Read(/**)","Read(~/**)"]}}`,
-		"--disable-slash-commands", "--no-session-persistence", "--system-prompt", SystemPrompt}
+		"--disable-slash-commands", "--no-session-persistence", "--system-prompt", instructions}
 	if config.Model != "" {
 		args = append(args, "--model", config.Model)
 	}
@@ -28,15 +30,53 @@ func claudeCommand(ctx context.Context, config Config, self, input string) *exec
 	}
 	cmd := exec.CommandContext(ctx, "claude", args...)
 	cmd.Env = append(cmd.Environ(), "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
-	msg, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{
-		"role": "user", "content": []map[string]string{{"type": "text", "text": input}},
-	}})
-	cmd.Stdin = bytes.NewReader(append(msg, '\n'))
 	return cmd
 }
 
-func (s *inspection) readClaude(events *json.Decoder) error {
-	ready, done := false, false
+func (s *inspection) runClaude(ctx context.Context, config Config, work, self, instructions string, messages []string) error {
+	cmd := claudeCommand(ctx, config, self, instructions)
+	cmd.Dir = work
+	cmd.WaitDelay = time.Second
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("cannot start claude (check PATH): %w", err)
+	}
+	err = s.claudeSession(json.NewDecoder(out), in, messages)
+	if err != nil {
+		_ = cmd.Process.Kill()
+	}
+	if waitErr := cmd.Wait(); err == nil {
+		err = waitErr
+	}
+	return err
+}
+
+func (s *inspection) claudeSession(events *json.Decoder, in io.WriteCloser, messages []string) error {
+	// Wait for each result before writing the next prompt. Sending several
+	// messages together lets Claude merge them into a single user turn.
+	encoder := json.NewEncoder(in)
+	send := func(i int) error {
+		s.beginTurn(i)
+		err := encoder.Encode(map[string]any{"type": "user", "message": map[string]any{
+			"role": "user", "content": []map[string]string{{"type": "text", "text": messages[i]}},
+		}})
+		if err == nil && i == len(messages)-1 {
+			err = in.Close()
+		}
+		return err
+	}
+	if err := send(0); err != nil {
+		return err
+	}
+	ready := false
+	completed := 0
 	for {
 		var e struct {
 			Type, Subtype, Result string
@@ -51,7 +91,7 @@ func (s *inspection) readClaude(events *json.Decoder) error {
 			}
 		}
 		err := events.Decode(&e)
-		if err == io.EOF && ready && done {
+		if err == io.EOF && completed == len(messages) {
 			return nil
 		}
 		if err != nil {
@@ -78,11 +118,16 @@ func (s *inspection) readClaude(events *json.Decoder) error {
 				}
 			}
 		case "result":
-			if !ready || done || e.IsError || e.Subtype != "success" {
+			if !ready || completed >= len(messages) || e.IsError || e.Subtype != "success" || strings.TrimSpace(e.Result) == "" {
 				return errors.New("Claude inspection failed (check claude auth status and model)")
 			}
 			s.result.Summary = e.Result
-			done = true
+			completed++
+			if completed < len(messages) {
+				if err := send(completed); err != nil {
+					return err
+				}
+			}
 		}
 	}
 }

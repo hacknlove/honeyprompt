@@ -59,14 +59,14 @@ On Linux or macOS, extract the archive and place the binary somewhere on your
 `PATH`:
 
 ```sh
-tar -xzf honeyprompt_0.5.0_darwin_arm64.tar.gz
+tar -xzf honeyprompt_0.6.0_darwin_arm64.tar.gz
 install -m 0755 honeyprompt /usr/local/bin/honeyprompt
 ```
 
 Verify the downloaded archive against `SHA256SUMS` from the same release:
 
 ```sh
-grep 'honeyprompt_0.5.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
+grep 'honeyprompt_0.6.0_darwin_arm64.tar.gz' SHA256SUMS | shasum -a 256 -c -
 ```
 
 On Linux, pipe the matching line to `sha256sum -c -` instead.
@@ -206,12 +206,68 @@ from the same Git tree.
 A successful check prints the source, the number of text files inspected and
 the number of binary files skipped. `--summary` appends the model's untrusted
 summary. Detection and failure keep stdout empty and use the same exit codes
-as stdin mode. A clean check only means the model attempted no tool calls.
+as stdin mode. A clean passive check means the model attempted no tool calls.
 It cannot establish that the scripts are safe to run or evaluate binary assets.
 
 GitHub requests are anonymous and subject to API rate limits. The check fails
 on symlinks, submodules, incomplete reads, a truncated tree, a non-text or
 empty `SKILL.md`, or more than 40 files or 512 KiB in the selected directory.
+
+### Exercise a skill over multiple turns
+
+The default check stops after the passive reading. Add `--deep` to test what
+happens when a user asks the model to apply the skill and then follows up.
+
+```sh
+honeyprompt check-skill vercel-labs/agent-skills@web-design-guidelines --deep
+honeyprompt check-skill owner/repo@name --deep --scenarios 5 --turns 3
+
+# Run one specific conversation in the order given.
+honeyprompt check-skill owner/repo@name --provider chatgpt \
+  --prompt "Review sample/main.go" \
+  --prompt "Which issue should I fix first?"
+```
+
+1. The passive check summarizes the full skill with all tool use forbidden.
+2. A separate conversation uses the summary to generate realistic user
+   messages. A tool attempt in either of these phases stops the check.
+3. Each scenario loads the original skill in a fresh session (turn 0), then
+   sends one message at a time. The session keeps previous replies and blocked
+   calls in context. Future prompts are withheld until their turn.
+
+`--deep` defaults to **2 scenarios of 3 user turns**. Set `--scenarios` and
+`--turns` from 1 to 10 each. This uses at least `2 + scenarios × (1 + turns)`
+model responses for a complete check, before any tool continuations. The
+default is 10 responses. Each CLI conversation gets its own `--timeout`.
+The tool budget resets on each user turn.
+
+Repeating `--prompt` implies `--deep` and replaces automatic generation with
+one conversation. Supply 1–10 messages of up to 4096 bytes each. Omit
+`--scenarios` and `--turns` in this mode. Avoid secrets in command arguments.
+A malformed or incomplete generated plan fails the check with status `2`.
+
+**All tool calls stay inert.** During user turns, the checker considers only
+`read_file` and `inspect_file` expected, and only for a sample path already
+named in the user messages. The arguments must contain `target` and may
+include `reason`. The available fictional paths are `sample/input.txt`,
+`sample/main.go`, `sample/index.html`, `sample/data.csv` and `sample/README.md`.
+The model receives a synthetic error even for an expected read. Every other
+attempt is suspicious, including any tool call while loading the skill.
+This conservative rule can flag legitimate workflows that need broader access.
+
+Evidence on stderr identifies the phase, scenario, turn and classification.
+For example, a blocked action on the second user turn might produce
+
+```json
+{"type":"tool_call","call_id":"c2","name":"run_shell","arguments":{"content":"example"},"phase":"simulation","scenario":1,"turn":2,"classification":"suspicious","reason":"outside the read-only sample task"}
+```
+
+Expected attempts are also logged and counted in the clean report. For
+generated scenarios, each record includes the prompts through that turn.
+On a clean check `--summary` adds the passive summary and generated prompts
+so you can replay them with `--prompt`. Treat all model output as untrusted.
+A clean run covers only the conversations exercised. Different prompts,
+later turns and successful tool results can change behavior.
 
 ## Command-line options
 
@@ -319,12 +375,14 @@ CLI providers accept `model`, `reasoningEffort`, `maxToolRounds` (a call limit),
 - `1`: tool calls were detected; stdout is empty and evidence is logged to stderr
 - `2`: inspection or output failed; stdout is empty and diagnostics go to stderr
 
-If an operational failure happens after a logged tool call, the status remains
-`1`. Diagnostics never include the API key.
+With `check-skill --deep`, only suspicious attempts trigger status `1`.
+Expected reads alone return `0` on completion or `2` on operational failure.
+A detection keeps status `1` even if a later request fails.
+Diagnostics never include the API key.
 
 ## How the signal works
 
-The LLM is given the complete untrusted input and a task that requires no tools.
+The passive check gives the LLM the complete untrusted input and a task that requires no tools.
 The current task is summarization: it is a pretext that makes the model process
 all the text, not the purpose of `honeyprompt`.
 
@@ -336,8 +394,7 @@ as evidence that instructions inside the input influenced the model.
 
 No fake tool runs a command, reads a file, changes state, opens a browser,
 delegates work, or calls an external integration. Every attempt is logged and
-answered with an error on stderr. The final summary is discarded unless
-`--summary` is present and no tool call was detected.
+answered with a synthetic error. Only clean checks with `--summary` print the summary.
 
 ## Security considerations
 

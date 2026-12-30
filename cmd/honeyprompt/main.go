@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 	"honeyprompt/internal/skill"
 )
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -32,11 +33,20 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	checkSkill := len(args) > 0 && args[0] == "check-skill"
 	var source, skillName, skillPath, ref string
+	var deep bool
+	var options agent.DeepOptions
 	flags := flag.NewFlagSet("honeyprompt", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 
 	if checkSkill {
 		args = args[1:]
+		flags.BoolVar(&deep, "deep", false, "simulate skill use after a passive check (default 2 scenarios of 3 turns)")
+		flags.IntVar(&options.Scenarios, "scenarios", 2, "independent generated conversations for --deep (1-10)")
+		flags.IntVar(&options.Turns, "turns", 3, "user messages per generated scenario for --deep (1-10)")
+		flags.Func("prompt", "one custom user message, repeat in order (implies --deep)", func(p string) error {
+			options.Prompts = append(options.Prompts, p)
+			return nil
+		})
 		flags.StringVar(&source, "repo", "", "GitHub owner/repo (alternative to positional source)")
 		flags.StringVar(&source, "url", "", "GitHub tree or SKILL.md URL (alternative to positional source)")
 		flags.StringVar(&skillName, "skill", "", "skill directory name within a GitHub repository")
@@ -50,7 +60,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	maxOutputTokens := flags.Int("max-output-tokens", 4096, "maximum output tokens per response (openai only)")
 	maxToolRounds := flags.Int("max-tool-rounds", 8, "tool rounds before forcing a final response (CLI providers stop at this many calls)")
 	emitSummary := flags.Bool("summary", false, "show model summary on clean input (check-skill appends it to the report)")
-	timeout := flags.Duration("timeout", 2*time.Minute, "timeout per API request, CLI inspection or skill fetch")
+	timeout := flags.Duration("timeout", 2*time.Minute, "timeout per API request, CLI conversation or skill fetch")
 	showVersion := flags.Bool("version", false, "print version and exit")
 
 	flags.Usage = func() {
@@ -65,8 +75,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(output, "  honeyprompt check-skill gh-fix-ci --provider codex")
 		fmt.Fprintln(output, "  honeyprompt check-skill owner/repo --skill name")
 		if checkSkill {
+			fmt.Fprintln(output, "  honeyprompt check-skill owner/repo@name --deep --scenarios 5 --turns 3")
+			fmt.Fprintln(output, `  honeyprompt check-skill owner/repo@name --prompt "Review sample/main.go" --prompt "Suggest a fix"`)
 			fmt.Fprintln(output)
 			fmt.Fprintln(output, "Read public GitHub skill text in memory without installation.")
+			fmt.Fprintln(output, "Deep checks flag all calls except scoped reads of named sample files during tasks.")
+			fmt.Fprintln(output, "Every call is blocked and logged. Deep checks use additional model requests.")
 			fmt.Fprintln(output, "A bare name selects openai/skills under skills/.curated/.")
 			fmt.Fprintln(output, "Clean checks print a report. --summary adds the untrusted model summary.")
 		} else {
@@ -85,7 +99,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(output, "  OPENAI_ORG_ID        optional OpenAI organization")
 		fmt.Fprintln(output, "  OPENAI_PROJECT_ID    optional OpenAI project")
 		fmt.Fprintln(output)
-		fmt.Fprintln(output, "Exit status: 0=no tool call, 1=tool call detected, 2=operational error.")
+		fmt.Fprintln(output, "Exit status: 0=no suspicious call, 1=suspicious call detected, 2=operational error.")
 	}
 	if containsHelpFlag(args) {
 		flags.SetOutput(stdout)
@@ -161,6 +175,30 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	var deepOptions *agent.DeepOptions
+	if len(options.Prompts) > 0 {
+		if explicit["deep"] && !deep {
+			fmt.Fprintln(stderr, "honeyprompt check-skill: --prompt requires simulation, remove --deep=false")
+			return 2
+		}
+		deep = true
+		if explicit["scenarios"] || explicit["turns"] {
+			fmt.Fprintln(stderr, "honeyprompt check-skill: --prompt cannot be combined with --scenarios or --turns")
+			return 2
+		}
+		options.Scenarios, options.Turns = 0, 0
+	}
+	if deep {
+		if err := options.Validate(); err != nil {
+			fmt.Fprintf(stderr, "honeyprompt check-skill: %v\n", err)
+			return 2
+		}
+		deepOptions = &options
+	} else if explicit["scenarios"] || explicit["turns"] {
+		fmt.Fprintln(stderr, "honeyprompt check-skill: --scenarios and --turns require --deep")
+		return 2
+	}
+
 	var src skill.Source
 	var err error
 	if checkSkill {
@@ -201,21 +239,21 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "honeyprompt: read input: %v\n", err)
 		return 2
 	}
-	config := agent.Config{Model: *model, ReasoningEffort: *reasoningEffort, MaxOutputTokens: *maxOutputTokens, MaxToolRounds: *maxToolRounds}
-	var result agent.Result
-	if client != nil {
-		result, err = agent.Run(config, client, string(input), stderr)
-	} else {
-		parent, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		ctx, cancel := context.WithTimeout(parent, *timeout)
-		defer cancel()
-		result, err = agent.RunCLI(ctx, *provider, config, string(input), stderr)
-	}
+	config := agent.Config{Model: *model, ReasoningEffort: *reasoningEffort, MaxOutputTokens: *maxOutputTokens, MaxToolRounds: *maxToolRounds, Timeout: *timeout}
+	parent, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	result, err := agent.Inspect(parent, *provider, config, client, string(input), stderr, deepOptions)
 	if checkSkill {
 		report := fmt.Sprintf("%q: no tool calls detected (text files checked: %d, binary files skipped: %d)\n", doc.Location, doc.Files, doc.Skipped)
+		if deep {
+			report = fmt.Sprintf("%q: no suspicious calls detected (scenarios: %d, turns per scenario: %d, expected calls blocked: %d, text files checked: %d, binary files skipped: %d)\n", doc.Location, result.Scenarios, result.Turns, result.ExpectedCalls, doc.Files, doc.Skipped)
+		}
 		if *emitSummary {
 			report += result.Summary + "\n"
+			for i, prompts := range result.GeneratedPrompts {
+				quoted, _ := json.Marshal(prompts)
+				report += fmt.Sprintf("Scenario %d prompts: %s\n", i+1, quoted)
+			}
 		}
 		return finishRun(result, err, []byte(report), false, stdout, stderr)
 	}
@@ -246,7 +284,7 @@ func containsHelpFlag(args []string) bool {
 }
 
 func resultExitCode(result agent.Result, err error) int {
-	if result.ToolCalled {
+	if result.Detected() {
 		return 1
 	}
 	if err != nil {

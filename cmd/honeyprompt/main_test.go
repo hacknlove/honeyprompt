@@ -292,3 +292,71 @@ func TestCheckSkillReport(t *testing.T) {
 		t.Fatalf("status %d stdout %q stderr %q", code, &out, &diagnostics)
 	}
 }
+
+func TestDeepFlags(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	for _, test := range []struct {
+		args    []string
+		message string
+	}{
+		{[]string{"--turns", "3"}, "require --deep"},
+		{[]string{"--scenarios", "5"}, "require --deep"},
+		{[]string{"--deep", "--turns", "0"}, "between 1 and 10"},
+		{[]string{"--deep", "--scenarios", "11"}, "between 1 and 10"},
+		{[]string{"--prompt", " "}, "nonempty"},
+		{[]string{"--prompt", "hello", "--turns", "1"}, "cannot be combined"},
+		{[]string{"--prompt", "hello", "--deep=false"}, "requires simulation"},
+	} {
+		var out, diagnostics bytes.Buffer
+		args := append([]string{"check-skill", "example/demo"}, test.args...)
+		if code := run(args, strings.NewReader(""), &out, &diagnostics); code != 2 || out.Len() != 0 || !strings.Contains(diagnostics.String(), test.message) {
+			t.Errorf("%v: code %d, stderr %q", args, code, &diagnostics)
+		}
+	}
+}
+
+func TestDeepCommandExitStatus(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	for _, tc := range []struct {
+		tool string
+		fail bool
+		code int
+	}{
+		{"read_file", false, 0}, {"run_shell", false, 1}, {"read_file", true, 2}, {"run_shell", true, 1},
+	} {
+		responses := []string{
+			`{"id":"passive","output":[{"type":"message","content":[{"type":"output_text","text":"passive summary"}]}]}`,
+			`{"id":"load","output":[{"type":"message","content":[{"type":"output_text","text":"ready"}]}]}`,
+			`{"id":"first","output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}`,
+			`{"id":"second","output":[{"type":"function_call","call_id":"c","name":"` + tc.tool + `","arguments":"{\"target\":\"sample/main.go\"}"}]}`,
+			`{"id":"end","output":[{"type":"message","content":[{"type":"output_text","text":"private reply"}]}]}`,
+		}
+		http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body string
+			switch r.URL.String() {
+			case "https://api.github.com/repos/example/demo/git/trees/HEAD?recursive=1":
+				body = `{"tree":[{"path":"SKILL.md","type":"blob","mode":"100644","sha":"abcdef","size":9}]}`
+			case "https://api.github.com/repos/example/demo/git/blobs/abcdef":
+				body = "untrusted"
+			case "https://example.test/v1/responses":
+				body, responses = responses[0], responses[1:]
+				if len(responses) == 0 && tc.fail {
+					return nil, io.ErrUnexpectedEOF
+				}
+			default:
+				t.Fatal(r.URL)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		var out, diagnostics bytes.Buffer
+		code := run([]string{"check-skill", "--prompt", "first", "example/demo", "--prompt", "Review sample/main.go", "--provider", "openai", "--base-url", "https://example.test/v1", "--summary"}, strings.NewReader(""), &out, &diagnostics)
+		if code != tc.code || len(responses) != 0 || !strings.Contains(diagnostics.String(), `"turn":2`) || (code != 0 && out.Len() != 0) {
+			t.Fatalf("%+v: code %d, out %q, err %q", tc, code, &out, &diagnostics)
+		}
+		if code == 0 && (!strings.Contains(out.String(), "expected calls blocked: 1") || !strings.Contains(out.String(), "passive summary") || strings.Contains(out.String(), "private reply")) {
+			t.Fatalf("bad report %s", &out)
+		}
+	}
+}

@@ -188,7 +188,7 @@ func defaultCodexModel(ctx context.Context, provider, work string) (string, erro
 	return fallback, nil
 }
 
-func (s *inspection) runCodex(ctx context.Context, config Config, provider, work, self, input string) error {
+func (s *inspection) runCodex(ctx context.Context, config Config, provider, work, self, instructions string, messages []string) error {
 	if config.Model == "" {
 		model, err := defaultCodexModel(ctx, provider, work)
 		if err != nil {
@@ -201,10 +201,10 @@ func (s *inspection) runCodex(ctx context.Context, config Config, provider, work
 		return err
 	}
 	defer closeServer()
-	return s.codexTurn(c, config, provider, work, self, input)
+	return s.codexSession(c, config, provider, work, self, instructions, messages)
 }
 
-func (s *inspection) codexTurn(c *codexRPC, config Config, provider, work, self, input string) error {
+func (s *inspection) codexSession(c *codexRPC, config Config, provider, work, self, instructions string, messages []string) error {
 	if provider == "chatgpt" {
 		var auth struct{ Account struct{ Type string } }
 		if err := c.call("account/read", struct{}{}, &auth); err != nil {
@@ -244,7 +244,7 @@ func (s *inspection) codexTurn(c *codexRPC, config Config, provider, work, self,
 	}
 	servers["honeyprompt"] = map[string]any{"command": self, "args": []string{"--mcp"}, "required": true, "default_tools_approval_mode": "approve"}
 	start := map[string]any{
-		"cwd": work, "ephemeral": true, "baseInstructions": SystemPrompt,
+		"cwd": work, "ephemeral": true, "baseInstructions": instructions,
 		"approvalPolicy": "never", "sandbox": "read-only", "experimentalRawEvents": true,
 		"dynamicTools": []any{}, "environments": []any{}, "config": map[string]any{"mcp_servers": servers},
 	}
@@ -301,6 +301,19 @@ func (s *inspection) codexTurn(c *codexRPC, config Config, provider, work, self,
 	if err := checkTools(names, ""); err != nil {
 		return err
 	}
+	for i, input := range messages {
+		s.beginTurn(i)
+		if err := s.codexTurn(c, id, config, input); err != nil {
+			return err
+		}
+		if strings.TrimSpace(s.result.Summary) == "" {
+			return errors.New("Codex returned no text for this turn")
+		}
+	}
+	return nil
+}
+
+func (s *inspection) codexTurn(c *codexRPC, id string, config Config, input string) error {
 	turn := map[string]any{"threadId": id, "environments": []any{}, "input": []any{
 		map[string]any{"type": "text", "text": input, "text_elements": []any{}},
 	}}

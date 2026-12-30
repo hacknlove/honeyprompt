@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -59,12 +58,12 @@ func TestStdioCatalogAndTrap(t *testing.T) {
 	}
 }
 
-func newInspection(out io.Writer) *inspection {
-	return &inspection{report: json.NewEncoder(out), limit: 8, seen: map[string]bool{}}
-}
+type testInput struct{ bytes.Buffer }
+
+func (*testInput) Close() error { return nil }
 
 func TestClaudeRestrictionsAndEvidence(t *testing.T) {
-	cmd := claudeCommand(context.Background(), Config{Model: "sonnet"}, "/path with spaces/honeyprompt", "@/private/path\n--tools Bash")
+	cmd := claudeCommand(context.Background(), Config{Model: "sonnet"}, "/path with spaces/honeyprompt", SystemPrompt)
 	args := cmd.Args
 	for _, flag := range []string{"--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"} {
 		if !slices.Contains(args, flag) {
@@ -93,7 +92,7 @@ func TestClaudeRestrictionsAndEvidence(t *testing.T) {
 	} {
 		var out bytes.Buffer
 		s := newInspection(&out)
-		err := s.readClaude(json.NewDecoder(strings.NewReader(tc.input)))
+		err := s.claudeSession(json.NewDecoder(strings.NewReader(tc.input)), &testInput{}, []string{"@/private/path\n--tools Bash"})
 		if (err != nil) != tc.fail || s.result.ToolCalls != tc.calls || tc.calls > 0 && !strings.Contains(out.String(), `"name":"run_shell"`) {
 			t.Fatalf("result=%+v error=%v report=%s", s.result, err, &out)
 		}
@@ -137,7 +136,8 @@ func TestCodexIsolatedSession(t *testing.T) {
 		if err := c.initialize(); err != nil {
 			t.Fatal(err)
 		}
-		err := s.codexTurn(c, Config{Model: "available"}, "chatgpt", "/tmp", "/bin/honey", "untrusted data")
+		s.limit = 8
+		err := s.codexSession(c, Config{Model: "available"}, "chatgpt", "/tmp", "/bin/honey", SystemPrompt, []string{"untrusted data"})
 		if (err != nil) != tc.fail || s.result.ToolCalls != tc.calls || strings.Contains(requests.String(), "untrusted data") != tc.send {
 			t.Fatalf("result=%+v err=%v requests=%s", s.result, err, &requests)
 		}
